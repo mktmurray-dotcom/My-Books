@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>My Books</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="My Books">
+<meta name="theme-color" content="#1f5c4d">
+<style>
+:root{color-scheme:light dark;--bg:#f5f6f4;--card:#fff;--text:#1c211f;--dim:#5d6662;--line:#d9dedb;--main:#1f5c4d;--on:#fff;--bad:#a32d2d}
+@media(prefers-color-scheme:dark){:root{--bg:#141716;--card:#1f2422;--text:#eef1ef;--dim:#a3ada8;--line:#38403c;--main:#7fd0b8;--on:#10201b;--bad:#f09595}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif}
+main{max-width:640px;margin:auto;padding:calc(16px + env(safe-area-inset-top)) 16px calc(32px + env(safe-area-inset-bottom))}
+h1{font-size:26px;margin:0}
+.dim{color:var(--dim);font-size:14px;margin:0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin:16px 0;display:grid;gap:12px}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+label{display:block;font-size:14px;color:var(--dim);min-width:0}
+input,select{display:block;width:100%;min-width:0;min-height:44px;margin-top:4px;padding:8px 10px;font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:8px}
+button{min-height:44px;padding:8px 14px;font:inherit;color:var(--text);background:transparent;border:1px solid var(--line);border-radius:8px;cursor:pointer}
+.main{background:var(--main);color:var(--on);border-color:var(--main);font-weight:600}
+.row{display:flex;gap:8px;align-items:center}
+.grow{flex:1;min-width:0;overflow-wrap:anywhere}
+.err{color:var(--bad);font-size:14px;margin:0}
+.err:empty{display:none}
+.group{border-top:1px solid var(--line)}
+.author{width:100%;display:flex;gap:8px;align-items:center;border:0;padding:12px 0;text-align:left;font-weight:600}
+.book{display:flex;gap:4px;align-items:center;padding:6px 0 6px 20px;border-top:1px solid var(--line)}
+.book button{border:0;font-size:14px;padding:8px;color:var(--main)}
+</style>
+</head>
+<body>
+<main>
+<h1>My Books</h1>
+<p class="dim" id="stats"></p>
+
+<form class="card" id="form" novalidate>
+  <label>Title<input id="title" autocomplete="off"></label>
+  <label>Author<input id="author" list="authors" autocomplete="off"></label>
+  <datalist id="authors"></datalist>
+  <div class="two">
+    <label>Date read (optional)<input id="date" type="date"></label>
+    <label>Rating<select id="rating">
+      <option value="0">No rating</option>
+      <option value="5">5 stars</option>
+      <option value="4">4 stars</option>
+      <option value="3">3 stars</option>
+      <option value="2">2 stars</option>
+      <option value="1">1 star</option>
+    </select></label>
+  </div>
+  <p class="err" id="error" aria-live="polite"></p>
+  <div class="row">
+    <button class="main grow" id="submit">Add book</button>
+    <button type="button" id="cancel" hidden>Cancel</button>
+  </div>
+</form>
+
+<div class="two">
+  <label>Search<input id="search" type="search" placeholder="Title or author"></label>
+  <label>Sort authors<select id="sort">
+    <option value="first">First name A–Z</option>
+    <option value="last">Last name A–Z</option>
+    <option value="most">Most read</option>
+  </select></label>
+</div>
+
+<div class="row" style="min-height:52px">
+  <span class="dim grow" id="message" aria-live="polite"></span>
+  <button id="undo" hidden>Undo</button>
+</div>
+
+<div id="list"></div>
+
+<div class="card">
+  <p class="dim">Books are stored only on this device. Back up now and then.</p>
+  <div class="two">
+    <button id="backup">Back up</button>
+    <button id="restore">Restore</button>
+  </div>
+  <input id="file" type="file" accept=".json,application/json" hidden>
+</div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const KEY = 'my-books-v1';
+const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2);
+const norm = s => s.trim().replace(/\s+/g, ' ').toLowerCase();
+const same = b => norm(b.title) + '|' + norm(b.author);
+const surname = n => n.trim().split(/\s+/).pop();
+const collapsed = new Set();
+let books = [], editing = null, previous = null;
+
+function clean(items) {
+  if (!Array.isArray(items)) return [];
+  return items.map(b => ({
+    id: newId(),
+    title: String((b && (b.title || b.t)) || '').trim(),
+    author: String((b && (b.author || b.a)) || '').trim(),
+    date: /^\d{4}-\d{2}-\d{2}$/.test(b && (b.date || b.d)) ? (b.date || b.d) : '',
+    rating: Math.min(5, Math.max(0, Math.round(Number(b && (b.rating || b.r)) || 0)))
+  })).filter(b => b.title && b.author);
+}
+
+function say(text, canUndo = false) {
+  $('message').textContent = text;
+  $('undo').hidden = !canUndo;
+}
+
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(books)); return true; }
+  catch (e) { return false; }
+}
+
+function commit(text, canUndo) {
+  const ok = save();
+  draw();
+  say(ok ? text : 'Could not save on this device. Please back up now.', canUndo);
+}
+
+function make(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+function groups() {
+  const map = new Map();
+  books.forEach(b => {
+    const k = norm(b.author);
+    if (!map.has(k)) map.set(k, { key: k, name: b.author, items: [] });
+    map.get(k).items.push(b);
+  });
+  return [...map.values()];
+}
+
+function draw() {
+  const all = groups(), q = norm($('search').value), sort = $('sort').value;
+  $('stats').textContent = `Books: ${books.length} · Authors: ${all.length}`;
+  $('authors').replaceChildren(...all.map(g => {
+    const o = make('option'); o.value = g.name; return o;
+  }));
+
+  const shown = all.map(g => ({
+    ...g, items: g.items.filter(b => !q || g.key.includes(q) || norm(b.title).includes(q))
+  })).filter(g => g.items.length);
+
+  shown.sort((x, y) => {
+    const byName = x.name.localeCompare(y.name);
+    if (sort === 'most') return y.items.length - x.items.length || byName;
+    if (sort === 'last') return surname(x.name).localeCompare(surname(y.name)) || byName;
+    return byName;
+  });
+
+  $('list').replaceChildren();
+  if (!shown.length) {
+    $('list').append(make('p', 'dim', books.length ? 'No books match your search.' : 'No books yet. Add your first one above.'));
+    return;
+  }
+
+  shown.forEach(g => {
+    const open = !!q || !collapsed.has(g.key);
+    const box = make('section', 'group');
+    const head = make('button', 'author');
+    head.setAttribute('aria-expanded', open);
+    head.append(make('span', '', open ? '▾' : '▸'), make('span', 'grow', g.name), make('span', 'dim', g.items.length));
+    head.onclick = () => {
+      collapsed.has(g.key) ? collapsed.delete(g.key) : collapsed.add(g.key);
+      draw();
+    };
+    box.append(head);
+
+    if (open) g.items.sort((x, y) => x.title.localeCompare(y.title)).forEach(b => {
+      const row = make('div', 'book'), info = make('div', 'grow');
+      info.append(make('div', '', b.title));
+      const bits = [];
+      if (b.rating) bits.push('★'.repeat(b.rating) + '☆'.repeat(5 - b.rating));
+      if (b.date) bits.push(new Date(b.date + 'T12:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }));
+      if (bits.length) info.append(make('p', 'dim', bits.join(' · ')));
+      const edit = make('button', '', 'Edit'), del = make('button', '', 'Delete');
+      edit.setAttribute('aria-label', 'Edit ' + b.title);
+      del.setAttribute('aria-label', 'Delete ' + b.title);
+      edit.onclick = () => startEdit(b);
+      del.onclick = () => {
+        previous = books;
+        books = books.filter(x => x.id !== b.id);
+        if (editing === b.id) resetForm();
+        commit('Deleted ' + b.title, true);
+      };
+      row.append(info, edit, del);
+      box.append(row);
+    });
+    $('list').append(box);
+  });
+}
+
+function startEdit(b) {
+  editing = b.id;
+  $('title').value = b.title;
+  $('author').value = b.author;
+  $('date').value = b.date;
+  $('rating').value = b.rating;
+  $('error').textContent = '';
+  $('submit').textContent = 'Save changes';
+  $('cancel').hidden = false;
+  $('form').scrollIntoView({ block: 'center' });
+  $('title').focus();
+}
+
+function resetForm() {
+  editing = null;
+  $('form').reset();
+  $('error').textContent = '';
+  $('submit').textContent = 'Add book';
+  $('cancel').hidden = true;
+}
+
+$('form').onsubmit = e => {
+  e.preventDefault();
+  const b = {
+    title: $('title').value.trim(),
+    author: $('author').value.trim().replace(/\s+/g, ' '),
+    date: $('date').value,
+    rating: Number($('rating').value)
+  };
+  if (!b.title || !b.author) {
+    $('error').textContent = 'Enter both a title and an author.';
+    return;
+  }
+  if (books.some(x => x.id !== editing && same(x) === same(b))) {
+    $('error').textContent = 'This book is already on your list.';
+    return;
+  }
+  const match = books.find(x => x.id !== editing && norm(x.author) === norm(b.author));
+  if (match) b.author = match.author;
+  const wasEditing = editing;
+  if (wasEditing) books = books.map(x => x.id === wasEditing ? { ...x, ...b } : x);
+  else books = [...books, { id: newId(), ...b }];
+  collapsed.delete(norm(b.author));
+  resetForm();
+  commit((wasEditing ? 'Updated ' : 'Added ') + b.title);
+};
+
+$('form').oninput = () => { $('error').textContent = ''; };
+$('cancel').onclick = resetForm;
+$('search').oninput = draw;
+$('sort').onchange = draw;
+$('undo').onclick = () => {
+  if (previous) { books = previous; previous = null; commit('Undone'); }
+};
+
+$('backup').onclick = async () => {
+  if (!books.length) return say('Add a book first.');
+  const name = 'my-books-backup.json';
+  const file = new File([JSON.stringify(books, null, 2)], name, { type: 'application/json' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); return say('Backup shared.'); }
+    catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = make('a');
+  a.href = URL.createObjectURL(file);
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  say('Backup created.');
+};
+
+$('restore').onclick = () => $('file').click();
+$('file').onchange = async () => {
+  const file = $('file').files[0];
+  if (!file) return;
+  let found = [];
+  try { found = clean(JSON.parse(await file.text())); } catch (e) {}
+  $('file').value = '';
+  if (!found.length) return say('That file has no books I can read.');
+  const have = new Set(books.map(same));
+  const added = found.filter(b => !have.has(same(b)) && have.add(same(b)));
+  previous = books;
+  books = [...books, ...added];
+  commit('Books restored: ' + added.length, true);
+};
+
+// Draws a simple Home Screen icon
+(() => {
+  const c = make('canvas'); c.width = c.height = 180;
+  const x = c.getContext('2d');
+  if (!x) return;
+  x.fillStyle = '#1f5c4d'; x.fillRect(0, 0, 180, 180);
+  [['#f4d58d', 42, 50], ['#ffffff', 76, 38], ['#e98a6d', 110, 58]].forEach(([col, left, top]) => {
+    x.fillStyle = col; x.fillRect(left, top, 28, 140 - top);
+  });
+  ['apple-touch-icon', 'icon'].forEach(rel => {
+    const l = make('link'); l.rel = rel; l.href = c.toDataURL('image/png');
+    document.head.append(l);
+  });
+})();
+
+try { books = clean(JSON.parse(localStorage.getItem(KEY))); } catch (e) {}
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+draw();
+</script>
+</body>
+</html>
